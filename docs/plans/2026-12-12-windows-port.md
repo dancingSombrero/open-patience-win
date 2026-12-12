@@ -1,6 +1,6 @@
 # Windows port — plan
 
-Status: draft · 2026-12-12
+Status: draft · 2026-12-12 · revised with owner decisions (see "Decisions")
 
 ## Goal
 
@@ -15,7 +15,10 @@ no tracking, no network access, everything bundled offline.
 - `lib/core` and `lib/persistence` are pure Dart, so the game logic needs no
   changes.
 - All runtime plugins already have Windows support: `shared_preferences`
-  (`shared_preferences_windows`, a JSON file under `%APPDATA%`),
+  (`shared_preferences_windows` 2.4.1 writes
+  `%APPDATA%\<CompanyName>\<ProductName>\shared_preferences.json`, the
+  Roaming app-data folder. We keep that location, so the storage code doesn't
+  change),
   `audioplayers` (`audioplayers_windows`, Media Foundation) and
   `path_provider_windows`. All three are already in `pubspec.lock`.
 - Several things assume Android: `--flavor production`/`Testing` (Gradle
@@ -43,7 +46,7 @@ lists the test that drives it.
 
 | # | Change | Driving test |
 |---|---|---|
-| 1.1 | **Save on window close.** `game_screen.dart` saves only on `AppLifecycleState.paused/detached`. On Windows, closing the window doesn't reliably send `paused`, and the process can exit before the async save finishes. Add an `AppLifecycleListener(onExitRequested: …)` that waits for `SaveRequested` to finish before returning `AppExitResponse.exit`. This fixes the root cause: there is no exit hook today. | Widget test: simulate an exit request and assert that the repository has the save before the exit is allowed. |
+| 1.1 | **Offer to save on close.** On Windows the app never reaches `AppLifecycleState.paused`: minimizing gives `hidden`, and closing the window ends the process. So the existing save in `game_screen.dart` never runs on Windows. Fix: an `AppLifecycleListener(onExitRequested: …)` in the game screen. If a deal is in progress, it shows a themed dialog: **Save & quit / Quit without saving / Cancel**. "Save" dispatches `SaveRequested`, waits for it to finish, then returns `AppExitResponse.exit`. "Quit" exits right away. "Cancel" returns `AppExitResponse.cancel`. Nothing changes when no game is in progress (exit immediately) or on Android, which still saves silently on pause. Wins and stats are already saved when they happen, so they don't depend on this dialog. | Widget tests: an exit request during a game shows the dialog. Each button produces the right `AppExitResponse` and a save is either written or not. An exit request on the menu exits with no dialog. |
 | 1.2 | **System UI mode.** `SystemChrome.setEnabledSystemUIMode(immersiveSticky)` does nothing on desktop. Leave it, but document that, and make sure no layout depends on it. | Existing widget tests, run with `debugDefaultTargetPlatformOverride = TargetPlatform.windows`. |
 | 1.3 | **Minimum window size and resizing.** Set a minimum client size in `windows/runner/main.cpp`, for example 800×600, so `BoardGeometry` never gets a degenerate area. Make free resizing safe: live relayout with no stale drag state. | Unit test in `board_geometry`: the minimum size gives a valid layout. Widget test: resizing in the middle of a game keeps the state. |
 | 1.4 | **Mouse input.** Check that drag, tap and double-tap work with a mouse. These are Flutter gesture recognizers, so they should work as they are. Add hover cursors (`SystemMouseCursors.click` / `grab`) on movable cards. | Widget tests that repeat the existing drag/tap/double-tap flows with `PointerDeviceKind.mouse`. |
@@ -88,21 +91,18 @@ as it is. Core and widget tests are platform-neutral.
 
 ### Phase 5 — Packaging and distribution
 
-Options, in recommended order:
+**Decision: a portable zip on GitHub Releases, nothing more.** The app is
+mainly for personal use. Anyone else who wants it can download the same zip.
 
-1. **Portable zip on GitHub Releases.** This is the contents of
-   `build/windows/x64/runner/Release/`. It's the simplest option and matches
-   the project's no-store ethos. Add a `windows` job to `release.yml` that
-   attaches `open-patience-<version>-windows-x64.zip` and a SHA-256 file.
-2. **MSIX** through the `msix` dev package. It installs and uninstalls
-   cleanly and gives a Start-menu entry. The unsigned build triggers
-   SmartScreen, so a code-signing certificate is needed for a smooth
-   install (cost and process are an open question).
-3. **winget manifest** that points at the release asset (optional, later).
-4. Microsoft Store: out of scope for now.
-
-The MSIX manifest must declare **no** `internetClient` capability, to keep
-the no-network promise in the same way as the Android release manifest.
+- Add a `windows` job to `release.yml` that builds on `windows-latest` and
+  attaches `open-patience-<version>-windows-x64.zip`, which contains
+  `build/windows/x64/runner/Release/`, plus a `.sha256` checksum file.
+- Unsigned: on first launch Windows SmartScreen shows "Windows protected
+  your PC". Click **More info → Run anyway**. Mention this in the README.
+- No installer, MSIX, code signing, winget or Store.
+- Uninstall means deleting the folder. Saves stay in
+  `%APPDATA%\<CompanyName>\<ProductName>\` until that folder is deleted
+  by hand. Mention this in the README too.
 
 ### Phase 6 — Docs and listing
 
@@ -112,19 +112,26 @@ the no-network promise in the same way as the Android release manifest.
 - `CLAUDE.md` / `CONTRIBUTING.md`: describe the Windows CI lane and the
   icon-generation change.
 
+## Decisions
+
+- **Exit-time save:** a prompt, not a silent save that holds up closing
+  (Phase 1.1).
+- **Save location:** keep `shared_preferences`' default Roaming `%APPDATA%`.
+- **Distribution:** an unsigned portable zip only (Phase 5).
+- **Architecture:** x64 only. ARM64 is left out until someone asks for it.
+- **Reproducible builds:** not needed for Windows. F-Droid's
+  reproducible-build check only covers the Android APK. The Windows zip is
+  built by CI from a release tag and published with a SHA-256 checksum,
+  which is enough for personal use.
+
 ## Risks and open questions
 
-- **Exit-time save (1.1)** is the only real correctness risk. Everything else
-  is polish.
-- **Code signing** for MSIX or for avoiding SmartScreen warnings costs money.
-  Decide whether a zip is enough for v1.
-- **Reproducible builds:** F-Droid reproducibility doesn't apply to Windows.
-  Decide whether the Windows build needs its own reproducibility guarantee.
-- **ARM64 Windows:** Flutter supports it. Leave it out of v1 unless someone
-  asks for it.
 - Developers need a Windows machine or a Windows CI runner to build or debug.
-  It can't be done from the Linux dev container.
+  It can't be done from the Linux dev container. A Claude Code session
+  connected to the owner's Windows machine through Remote Control can run
+  the Windows build and tests there.
 
 ## Out of scope
 
-Game rules, persistence format, new variants, macOS/iOS.
+Game rules, persistence format and location, new variants, macOS/iOS,
+ARM64, installers/MSIX/code signing.
